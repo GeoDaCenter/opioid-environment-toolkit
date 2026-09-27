@@ -1,0 +1,293 @@
+# Link Community Data
+
+## Overview
+
+Geographic location can serve as a "key" that links different datasets together. By referencing each dataset and enabling its spatial location, we can **integrate different types of information** in one setting. In this tutorial, we will use the approximated "service areas" generated in our buffer analysis to identify vulnerable populations during the COVID pandemic. We will connect Chicago COVID-19 Case data by ZIP Code, available as a flat file on the [city's data portal](https://data.cityofchicago.org/Health-Human-Services/COVID-19-Cases-Tests-and-Deaths-by-ZIP-Code/yhhz-zm2v), to our environment.
+
+We will then overlap the 1-mile buffers representing walkable access to the Methadone providers in the city. We use a conservative threshold because of the multiple challenges posed by the COVID pandemic that may impact travel.
+
+Our final goal will be to identify zip codes most impacted by COVID that are outside our acceptable access threshold. Our tutorial objectives are to:
+
+-   Clean data in preparation of merge
+-   Integrate data using geographic identifiers
+-   Generate maps for a basic gap analysis
+
+## Environment Setup
+
+To replicate the codes & functions illustrated in this tutorial, you’ll need to have R and RStudio downloaded and installed on your system. This tutorial assumes some familiarity with the R programming language.
+
+### Input/Output {#BA-i-o}
+
+Our inputs include multiple CSV and SHP files, all of which can be found [here](https://github.com/HealthyRegions/opioid-environment-toolkit/tree/master/data), though the providers point file was generated in the Geocoding tutorial. Note that all four files are required (.dbf, .prj, .shp, and .shx) to constitute a shapefile.
+
+-   Chicago Methadone Clinics, `methadone_clinics.shp`
+-   1-mile buffer zone of Clinics, `methadoneClinics_1mi.shp`
+-   Chicago Zip Codes, `Chicago_Zips.shp`
+-   Chicago COVID case data by Zip, `COVID-19_Cases__Tests__and_Deaths_by_ZIP_Code.csv`
+
+We will link COVID cumulative case rate data for two weekly time periods in 2020 with a master Zip Code file, and save as a new dataset. Then, we can overlay buffers of health providers we are interested in to identify areas that have varying access to medications during a time of contagion.
+
+### Load Libraries
+
+We will use the following packages in this tutorial:
+
+-   `dplyr`: to wrangle non-spatial data (or, use `tidyverse`)
+-   `sf`: to manipulate spatial data
+-   `tmap`: to visualize and create maps
+
+Load the libraries for use.
+
+```{r load, warning = FALSE, message=FALSE}
+library(sf)
+library(tmap)
+library(dplyr)
+```
+
+### Load data
+
+First we'll load the shapefiles.
+
+```{r}
+chicagoZips <- st_read("data/Chicago_Zips.shp")
+methadoneSf <- st_read("data/methadone_clinics.shp")
+buffers<- st_read("data/methadoneClinics_1mi.shp")
+```
+
+Next, we'll load some new data we're interested in joining in: Chicago COVID-19 Cases, Tests, and Deaths by ZIP Code, found on the city data portal [here](https://data.cityofchicago.org/Health-Human-Services/COVID-19-Cases-Tests-and-Deaths-by-ZIP-Code/yhhz-zm2v). We'll load in a CSV and inspect the data:
+
+```{r}
+COVID <- read.csv("data/COVID-19_Cases__Tests__and_Deaths_by_ZIP_Code.csv")
+```
+
+## Inspect Data
+
+### Identify Geographic Key
+
+The spatial Zip dataset will be our primary file. We we need to first identify the **geographic identifier** we would like to merge on. What is the main key of interest that we will merge our data on?
+
+```{r}
+head(chicagoZips)
+```
+
+In this dataset, we can see that the column showing our geographic key is "zip."
+
+### Inspect Case Data
+
+Next, let's inspect COVID case data. What information do we need from this file? We may not need everything, so consider just identifying the field with the geographic identifier and main variable(s) of interest.
+
+```{r}
+head(COVID)
+```
+
+We would like to subset the data to include "Case Rate - Cumulative." The *key* we'll need to join data on will be "ZIP.Code."
+
+### Long vs. Wide Data Formats
+
+Upon closer inspection, we can see that there are *multiple* zip codes (i.e. 60611) incldued as separate observations. The data is in long form, and could be considered "tidy" – each variable is included as a different column. Because each week is recorded as a separate observation, we see zip codes showing up numerous times. While this data format is tidy, it is problematic for merging with spatial data.
+
+Spatial data needs to be in *wide* format when mapping and doing some spatial analyses, so that each row corresponds to a single spatial object. Thus a zip code should only show up once, as a single observation
+
+## Data Subsetting
+
+There are many ways to reshape data in R. Check out options to `melt` or `gather` in dplyr, for example! For our work, we'll just subset two cleaned data products corresponding weeks 19 and 39. Then, we'll merge with the master zip code dataset.
+
+### Identify column dames
+
+Because this data file has extremely long header names (common in the epi world), let's use the `colnames` function to get exactly what we need.
+
+```{r}
+colnames(COVID)
+```
+
+We will gather data for "Case.Rate...Cumulative".
+
+### Fiilter & Subset Data
+
+Next, we'll use `dplyr` and piping to:
+
+-   filter data to the week of interest
+-   subset to only the zip code and case rate data we want
+-   renaming variables to our desired names.
+
+Since the zip code dataset uses "zip" as its geographic identifier, we'll rename the corresponding field to that here.
+
+```{r}
+COVID.sub19 <- COVID %>%
+    filter(Week.Number == 19) %>%
+    select(zip = ZIP.Code,
+           CaseRtWk19 = Case.Rate...Cumulative)
+
+COVID.sub39 <- COVID %>%
+    filter(Week.Number == 39) %>%
+    select(zip = ZIP.Code,
+           CaseRtWk39 = Case.Rate...Cumulative)
+
+head(COVID.sub19)
+head(COVID.sub39)
+
+```
+
+As usual, we'll inspect the data to confirm we did what we hoped.
+
+### Check Dimensions
+
+We have about 60 zip codes in Chicago. Let's make sure our final, subset of data is similar!
+
+```{r}
+dim(COVID.sub19)
+dim(COVID.sub39)
+```
+
+## Merge Data
+
+Let's merge the data using the zip code geographic identifier. Inspect the data to confirm it merged correctly!
+
+```{r}
+zipsMerged <- merge(chicagoZips, COVID.sub19, by = "zip", all.x = TRUE)
+head(zipsMerged)
+
+zipsMerged <- merge(zipsMerged, COVID.sub39, by = "zip", all.x = TRUE)
+head(zipsMerged)
+```
+
+Above, we first merged Week 19 data to the master zip dataset. We inspect the data to confirm it merged correctly. Then, we merge Week 39 data.
+
+We include all "x" values, meaning we retain all the zip codes for our master dataset. This corresponds to a left join. It can be helpful to inspect dimensions after a merge to ensure you have retained all the data you expected!
+
+There are many ways to reshape and merge data. Try your favorite R approaches here!
+
+## Visualize Data
+
+Now we are ready to inspect our data spatially! First, we'll make a simple map.
+
+### Choropleth Map Basics
+
+We generate a choropleth map (or statistical map) of case rate data using quantile bins for week 39 with six bins, and use a Blue-Purple color palette.
+
+You can find an R color cheatsheet useful for identifying palette codes [here](https://www.nceas.ucsb.edu/sites/default/files/2020-04/colorPaletteCheatsheet.pdf). (More details on thematic mapping are in tutorials that follow!) We overlay the buffers and clincal providers.
+
+```{r warning = FALSE, message=FALSE}
+
+tm_shape(zipsMerged) +
+  tm_polygons(
+    
+    fill = "CaseRtWk39",
+
+    fill.scale = tm_scale_intervals(
+      style = "quantile",    
+      n = 6,
+      values = "BuPu"),      
+       
+    fill.legend = tm_legend( 
+                title = "COVID Case rate",
+                title.size = 0.7,
+                text.size = 0.5,
+                show = TRUE,
+                frame = FALSE,
+                position = c("left","bottom"))) +
+    
+  tm_shape(buffers) + tm_borders() +
+  tm_shape(methadoneSf) + tm_dots(size = 0.3) +
+  tm_title("Walkable Methadone Service Areas in Week 39")
+```
+
+Already we can generate some insight. Areas on the far West side of the city have some of the highest case rates, but are outside a walkable distance to Methadone providers. For individuals with opioid use disorder requiring medication access in these locales, they may be especially vulnerable during the pandemic.
+
+### Fixed Breaks
+
+If we generate a quantile map for each time period, we'll see different breaks or data classifications for each, as case rates grew from week 19 to 39. If we wanted to generate a comparable map, we may need to generate comparable breaks in the data.
+
+For practice, we'll use breaks of 1,000 - 5,000, following trends in Week 39. First, let's see see what that looks like for just one time period.
+
+```{r warning = FALSE, message=FALSE}
+
+tm_shape(zipsMerged) +
+
+    tm_polygons(fill = "CaseRtWk39", 
+        
+              fill.scale = tm_scale_intervals(
+                breaks = c(1000,2000,3000,4000,5000),
+                values ="BuPu"),
+                
+              fill.legend = tm_legend( 
+                title = "COVID Case rate",
+                title.size = 0.7,
+                text.size = 0.5,
+                show = TRUE,
+                frame = FALSE,
+                position = c("left","bottom"))) +
+  
+    tm_shape(buffers) + tm_polygons(alpha=0.2) +
+    tm_shape(methadoneSf) + tm_symbols(fill = "black",size = 0.3) +
+    tm_layout(main.title = "Walkable Methadone Service Areas in Week 39",
+              main.title.position = "center",
+              main.title.size = 1,
+              frame.alpha = 0.5)
+```
+
+Next, we'll write each map to it's own object. Then we can use `tmap_arrange` to generate a map panel of both maps. We keep standard formatting so the legends remain outside of the map. In future tutorials, we can customize things further. For now, it will be enough to get an idea of trends!
+
+```{r warning = FALSE, message=FALSE}
+
+wk19 <- tm_shape(zipsMerged) +
+
+    tm_polygons(fill = "CaseRtWk19", 
+        
+              fill.scale = tm_scale_intervals(
+                breaks = c(1000,2000,3000,4000,5000),
+                values ="BuPu"),
+                
+              fill.legend = tm_legend( 
+                title = "COVID Case rate",
+                title.size = 0.7,
+                text.size = 0.5,
+                show = TRUE,
+                frame = FALSE,
+                position = c("left","bottom"))) +
+  
+    tm_shape(buffers) + tm_polygons(alpha=0.2) +
+    tm_shape(methadoneSf) + tm_symbols(fill = "black",size = 0.3) +
+    tm_layout(main.title = "Walkable Methadone Service Areas in Week 19",
+              main.title.position = "center",
+              main.title.size = 1,
+              frame.alpha = 0.5)
+
+
+
+
+wk39 <- tm_shape(zipsMerged) +
+
+    tm_polygons(fill = "CaseRtWk39", 
+        
+              fill.scale = tm_scale_intervals(
+                breaks = c(1000,2000,3000,4000,5000),
+                values ="BuPu"),
+                
+              fill.legend = tm_legend( 
+                title = "COVID Case rate",
+                title.size = 0.7,
+                text.size = 0.5,
+                show = TRUE,
+                frame = FALSE,
+                position = c("left","bottom"))) +
+  
+    tm_shape(buffers) + tm_polygons(alpha=0.2) +
+    tm_shape(methadoneSf) + tm_symbols(fill = "black",size = 0.3) +
+    tm_layout(main.title = "Walkable Methadone Service Areas in Week 39",
+              main.title.position = "center",
+              main.title.size = 1,
+              frame.alpha = 0.5)
+
+
+
+
+tmap_arrange(wk19,wk39)
+```
+
+### Save Data
+
+We save our newly merged ZCTA level data for future analysis.
+
+```{r}
+#write_sf(zipsMerged, "data/chizips_COVID.gpkg")
+```
